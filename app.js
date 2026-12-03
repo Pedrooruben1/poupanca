@@ -81,14 +81,14 @@ function normalize(d) {
   const objs = v => (Array.isArray(v) ? v : []).filter(x => x && typeof x === 'object' && !Array.isArray(x)); // ignora itens que não são objetos (ex.: null)
   const pick = (v, table, dflt) => (own(table, v) ? v : dflt);
   return {
-    accounts: objs(d.accounts).map(a => ({ id: id(a.id), name: str(a.name, 'Conta'), kind: pick(kindMap[a.kind] || a.kind, KINDS, 'ordem'), opening: num0(a.opening ?? a.openingBalance) })),
+    accounts: objs(d.accounts).map(a => ({ id: id(a.id), name: str(a.name, 'Conta'), kind: pick(kindMap[a.kind] || a.kind, KINDS, 'ordem'), opening: num0(a.opening ?? a.openingBalance), ...(a.daily === true ? { daily: true } : {}) })),
     entries: objs(d.entries).map(e => ({ id: id(e.id), date: date(e.date), kind: pick(own(entryMap, e.kind) ? entryMap[e.kind] : e.kind, ENTRY, 'expense'), amount: Math.abs(num0(e.amount)), accountId: sid(e.accountId ?? e.accountID), destId: sid(e.destId ?? e.destinationID), category: cat(e.category), note: str(e.note, ''), goalId: sid(e.goalId), recId: sid(e.recId) })),
     budgets: objs(d.budgets).map(b => ({ id: id(b.id), category: cat(b.category), limit: Math.abs(num0(b.limit ?? b.monthlyLimit)) })),
     goals: objs(d.goals).map(g => ({ id: id(g.id), name: str(g.name, 'Objetivo'), target: Math.abs(num0(g.target)), saved: Math.abs(num0(g.saved)), deadline: dateOk(g.deadline), created: dateOk(g.created) || t, base: Math.abs(num0(g.base ?? g.saved)) })),
     recurring: objs(d.recurring).map(r => { const next = dateOk(r.next) || t; return { id: id(r.id), name: str(r.name, 'Recorrente'), kind: pick(r.kind, ENTRY, 'expense'), amount: Math.abs(num0(r.amount)), accountId: sid(r.accountId), destId: sid(r.destId), category: cat(r.category), goalId: sid(r.goalId), freq: pick(r.freq, FREQ, 'monthly'), next, day: Math.min(Math.max(Math.round(num0(r.day)) || +next.slice(8, 10), 1), 31), active: r.active !== false }; }),
     invest: objs(d.invest).map(i => ({ id: id(i.id), name: str(i.name, 'Investimento'), type: pick(i.type, INV, 'outro'), invested: Math.abs(num0(i.invested)), current: Math.abs(num0(i.current)) })),
     // grupos de contas (v26): só guardam o nome e as contas que somam; cópias antigas não os têm e ficam com a lista vazia
-    groups: objs(d.groups).map(g => ({ id: id(g.id), name: str(g.name, 'Grupo'), accounts: [...new Set((Array.isArray(g.accounts) ? g.accounts : []).map(sid).filter(Boolean))] })),
+    groups: objs(d.groups).map(g => ({ id: id(g.id), name: str(g.name, 'Grupo'), accounts: [...new Set((Array.isArray(g.accounts) ? g.accounts : []).map(sid).filter(Boolean))], ...(g.daily === true ? { daily: true } : {}) })),
   };
 }
 
@@ -99,7 +99,7 @@ const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const cents = x => Math.round(x * 100);
 // As mesmas regras que a app aplica ao abrir os dados (normalize): só datas reais entre 1900 e 2200.
 const dataValida = s => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); if (!m) return false; const y = +m[1], mo = +m[2], d = +m[3]; return y >= 1900 && y <= 2200 && mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(Date.UTC(y, mo, 0)).getUTCDate(); };
-const VERSION = 'v26';
+const VERSION = 'v27';
 const fmtEur = new Intl.NumberFormat('pt-PT', { style: 'currency', currency: 'EUR' });
 // Modo privado: valores escondidos; só aparecem enquanto manténs o dedo premido no olho.
 // Assim, ao sair da app (e o iOS tirar a imagem do seletor de apps) nunca há valores à vista.
@@ -276,6 +276,19 @@ function entryRow(e) {
   return `<button class="item" data-edit-entry="${e.id}"><div class="ico">${ico}</div><div class="grow"><div>${esc(name)}${e.recId ? ' 🔁' : ''}</div><div class="sub">${fmtDate(e.date)}${e.date > today() ? ' · agendado' : ''} · ${where}</div></div><div class="amt ${e.kind === 'income' ? 'pos' : ''}">${sg}${eur(e.amount)}</div></button>`;
 }
 
+// ---- Quanto posso gastar por dia (v27): saldo das contas/somas escolhidas ÷ dias que faltam até ao fim do mês, contando com hoje ----
+function porDia() {
+  const t = today(), y = +t.slice(0, 4), m = +t.slice(5, 7), fim = new Date(Date.UTC(y, m, 0)).getUTCDate(), dias = fim - +t.slice(8, 10) + 1;
+  const itens = [...db.accounts.filter(a => a.daily).map(a => ({ nome: a.name, ico: KINDS[a.kind][1], c: cents(balance(a)) })),
+    ...db.groups.filter(g => g.daily).map(g => ({ nome: g.name, ico: '➕', c: cents(groupTotal(g)) }))];
+  // arredonda para baixo ao cêntimo: gastando isto todos os dias, nunca se passa do saldo
+  return { dias, ate: `${t.slice(0, 8)}${String(fim).padStart(2, '0')}`, itens: itens.map(i => ({ ...i, dia: i.c > 0 ? Math.floor(i.c / dias) / 100 : 0 })) };
+}
+function porDiaCard() {
+  const p = porDia(); if (!p.itens.length) return '';
+  return `<div class="card pordia"><b>Podes gastar por dia</b><div class="sub">${p.dias} dia${p.dias > 1 ? 's' : ''} até ${fmtDate(p.ate)} (contando com hoje)</div>
+  ${p.itens.map(i => `<div class="pdl"><div class="grow"><div>${i.ico} ${esc(i.nome)}</div><div class="sub">${i.c < 0 ? `Já gastaste mais do que tinhas (${eur(i.c / 100)})` : `${eur(i.c / 100)} para ${p.dias} dia${p.dias > 1 ? 's' : ''}`}</div></div><b class="${i.c < 0 ? 'neg' : 'pos'}">${i.c < 0 ? eur(0) : eur(i.dia)}<small>/dia</small></b></div>`).join('')}</div>`;
+}
 function home() {
   const ym = curMonth(), prev = addMonthKey(ym, -1);
   const inc = sumEntries('income', ym), exp = sumEntries('expense', ym), day0 = +today().slice(8, 10), pInc = sumEntries('income', prev, null, day0), pExp = sumEntries('expense', prev, null, day0);
@@ -301,6 +314,7 @@ function home() {
   return `<div class="hero"><small>DISPONÍVEL PARA GASTAR</small><b>${eur(spendable())}</b><div>Poupança: <strong>${eur(savingsTotal())}</strong> · Património líquido: <strong>${eur(netWorth())}</strong></div></div>
   ${al.map(([t, m]) => `<div class="alert ${t}">${m}</div>`).join('')}
   ${db.accounts.length ? `<div class="card qa"><div class="qarow"><input id="qa" aria-label="Registo rápido" placeholder="Registo rápido: 12,50 café" enterkeyhint="done" autocomplete="off"><button class="btn main" data-act="qa">Registar</button></div><div class="sub" style="margin-top:6px">Ex.: «gastei 30 no supermercado», «recebi 1500 salário». Confirmas antes de guardar.</div></div>` : ''}
+  ${porDiaCard()}
   <div class="card mes"><div class="mgrid">
     <div><small class="lbl"><span class="pos" aria-hidden="true">↙</span> Receitas de ${monthName(ym)}</small><b>${eur(inc)}</b>${delta(inc, pInc, true)}</div>
     <div><small class="lbl"><span style="color:var(--orange)" aria-hidden="true">↗</span> Despesas de ${monthName(ym)}</small><b>${eur(exp)}</b>${delta(exp, pExp, false)}</div>
@@ -545,6 +559,7 @@ function toast(m) {
 }
 const showErr = m => { const e = document.getElementById('err'); if (e) { e.textContent = m; e.scrollIntoView({ block: 'nearest' }); } };
 const buttons = id => `<div class="actionbar"><div id="err" class="formerr"></div><div class="btns">${id ? '<button class="btn del" data-act="delete">Apagar</button>' : ''}<button class="btn" data-act="cancel">Cancelar</button><button class="btn main" data-act="save">Guardar</button></div></div></div>`;
+const chk = n => !!document.querySelector(`#sheet [name=${n}]`)?.checked;
 const val = n => document.querySelector(`#sheet [name=${n}]`)?.value ?? ''; // campo que não existe (ex.: objetivo sem objetivos) = vazio
 let form = null;
 
@@ -554,6 +569,7 @@ function accountForm(id) {
   <label>Nome</label><input name="name" placeholder="ex.: Banco principal" value="${a ? esc(a.name) : ''}">
   <label>Tipo</label><select name="kind">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}" ${a?.kind === k ? 'selected' : ''}>${v[1]} ${v[0]}</option>`).join('')}</select>
   <label>${a ? 'Saldo inicial' : 'Saldo atual'} em €</label><input name="amount" inputmode="decimal" value="${a ? num(a.opening) : ''}">
+  <label class="chk dchk"><input type="checkbox" name="daily" ${a?.daily ? 'checked' : ''}><span class="nm">📅 Mostrar quanto posso gastar por dia</span></label><p class="note" style="margin:2px 4px 0">O saldo a dividir pelos dias que faltam até ao fim do mês (com hoje). Aparece no Início.</p>
   ${a ? `<div class="sub" style="margin:10px 4px">Saldo atual: <strong>${eur(balance(a))}</strong></div><button class="btn" data-act="history" style="width:100%">Ver movimentos desta conta</button>` : ''}
   ${buttons(id)}`);
 }
@@ -610,7 +626,8 @@ function groupForm(id) {
   openSheet(`<h2>${g ? 'Editar soma de contas' : 'Somar contas'}</h2><label>Nome</label><input name="name" placeholder="ex.: CGD (tudo)" value="${g ? esc(g.name) : ''}">
   <p class="note" style="margin:12px 4px 4px">Escolhe as contas a somar. Os saldos e os movimentos não mudam.</p>
   <div class="card an-pick">${db.accounts.map(a => `<label class="chk"><input type="checkbox" name="gacc" value="${a.id}" ${g && g.accounts.includes(a.id) ? 'checked' : ''}><span class="nm">${KINDS[a.kind][1]} ${esc(a.name)}</span><small class="sub">${eur(balance(a))}</small></label>`).join('')}</div>
-  <div class="between" style="margin:12px 4px 0"><b>Total</b><b id="gtotal"></b></div>${buttons(id)}`);
+  <div class="between" style="margin:12px 4px 0"><b>Total</b><b id="gtotal"></b></div>
+  <label class="chk dchk"><input type="checkbox" name="daily" ${g?.daily ? 'checked' : ''}><span class="nm">📅 Mostrar quanto posso gastar por dia</span></label><p class="note" style="margin:2px 4px 0">O saldo a dividir pelos dias que faltam até ao fim do mês (com hoje). Aparece no Início.</p>${buttons(id)}`);
   groupTotalLive();
 }
 function groupTotalLive() { const el = $('gtotal'); if (!el) return; const ids = [...document.querySelectorAll('#sheet input[name=gacc]:checked')].map(i => i.value); el.textContent = eur(groupTotal({ accounts: ids })); }
@@ -643,12 +660,13 @@ function saveForm() {
     const name = val('name').trim(), ids = [...document.querySelectorAll('#sheet input[name=gacc]:checked')].map(i => i.value);
     if (!name) return showErr('Dá um nome à soma (ex.: CGD tudo).');
     if (ids.length < 2) return showErr('Escolhe pelo menos 2 contas para somar.');
-    const g = { id: id || uid(), name, accounts: ids };
+    const g = { id: id || uid(), name, accounts: ids, ...(chk('daily') ? { daily: true } : {}) };
     if (id) db.groups[db.groups.findIndex(x => x.id === id)] = g; else db.groups.push(g);
   } else if (type === 'account') {
     const name = val('name').trim(), amount = parseMoney(val('amount'), true);
     if (!name || amount === null) return showErr('Indica o nome e um saldo válido (ex.: 120,50). Para uma conta a descoberto ou cartão, usa um valor negativo (ex.: -80).');
-    if (id) Object.assign(acc(id), { name, kind: val('kind'), opening: amount }); else db.accounts.push({ id: uid(), name, kind: val('kind'), opening: amount });
+    const dados = { name, kind: val('kind'), opening: amount, ...(chk('daily') ? { daily: true } : {}) };
+    if (id) { const a = acc(id); delete a.daily; Object.assign(a, dados); } else db.accounts.push({ id: uid(), ...dados });
   } else if (type === 'entry' || type === 'rec') {
     const amount = parseMoney(val('amount')), kind = form.kind, isRec = type === 'rec';
     if (!amount) return showErr(msgValor(val('amount'), 'valor'));

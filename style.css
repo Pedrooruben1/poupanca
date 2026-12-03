@@ -232,3 +232,9 @@ h2.mhead .sub{font-size:13px;font-weight:500;text-align:right}
 /* contraste: o verde sobre o fundo cinzento dos títulos de mês precisa de ser mais escuro (WCAG AA) */
 h2.mhead .pos{color:#146c35}
 @media(prefers-color-scheme:dark){h2.mhead .pos{color:var(--green)}}
+
+/* ---- v27: quanto posso gastar por dia ---- */
+.pordia .pdl{display:flex;align-items:center;gap:10px;padding:10px 0 0;margin-top:10px;border-top:1px solid var(--line)}
+.pordia .pdl b{font-size:19px;white-space:nowrap}
+.pordia .pdl b small{font-size:12px;font-weight:500;color:var(--sub);margin-left:2px}
+.dchk{border-bottom:0;margin-top:10px}
