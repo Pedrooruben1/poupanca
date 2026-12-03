@@ -17,12 +17,12 @@ const INV = { etf: 'ETF', acao: 'Ação', cripto: 'Criptomoeda', deposito: 'Dep�
 
 // ---------- Dados ----------
 let db;
-function empty() { return { accounts: [], entries: [], budgets: [], goals: [], recurring: [], invest: [], groups: [] }; }
+function empty() { return { accounts: [], entries: [], budgets: [], goals: [], recurring: [], invest: [], groups: [], notes: [] }; }
 // Se os dados guardados estiverem danificados, a app não os substitui em silêncio:
 // guarda uma cópia à parte, avisa, e permite exportá-la para tentar recuperar.
 let corruptRaw = null;
 let lastRaw = null; // último conteúdo lido ou gravado por esta janela
-const BACKUP_KEYS = ['accounts', 'entries', 'budgets', 'goals', 'recurring', 'invest', 'groups'];
+const BACKUP_KEYS = ['accounts', 'entries', 'budgets', 'goals', 'recurring', 'invest', 'groups', 'notes'];
 const UNDOKEY = 'poupanca-before-import';
 function quarantine(raw) {
   corruptRaw = raw;
@@ -89,6 +89,8 @@ function normalize(d) {
     invest: objs(d.invest).map(i => ({ id: id(i.id), name: str(i.name, 'Investimento'), type: pick(i.type, INV, 'outro'), invested: Math.abs(num0(i.invested)), current: Math.abs(num0(i.current)) })),
     // grupos de contas (v26): só guardam o nome e as contas que somam; cópias antigas não os têm e ficam com a lista vazia
     groups: objs(d.groups).map(g => ({ id: id(g.id), name: str(g.name, 'Grupo'), accounts: [...new Set((Array.isArray(g.accounts) ? g.accounts : []).map(sid).filter(Boolean))], ...(g.daily === true ? { daily: true } : {}) })),
+    // notas (v28): título, texto e data da última alteração
+    notes: objs(d.notes).map(n => ({ id: id(n.id), title: String(n.title ?? '').slice(0, 200), text: String(n.text ?? '').slice(0, 20000), updated: dateOk(n.updated) || t })),
   };
 }
 
@@ -99,7 +101,7 @@ const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const cents = x => Math.round(x * 100);
 // As mesmas regras que a app aplica ao abrir os dados (normalize): só datas reais entre 1900 e 2200.
 const dataValida = s => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); if (!m) return false; const y = +m[1], mo = +m[2], d = +m[3]; return y >= 1900 && y <= 2200 && mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(Date.UTC(y, mo, 0)).getUTCDate(); };
-const VERSION = 'v27';
+const VERSION = 'v28';
 const fmtEur = new Intl.NumberFormat('pt-PT', { style: 'currency', currency: 'EUR' });
 // Modo privado: valores escondidos; só aparecem enquanto manténs o dedo premido no olho.
 // Assim, ao sair da app (e o iOS tirar a imagem do seletor de apps) nunca há valores à vista.
@@ -290,43 +292,46 @@ function porDiaCard() {
   ${p.itens.map(i => `<div class="pdl"><div class="grow"><div>${i.ico} ${esc(i.nome)}</div><div class="sub">${i.c < 0 ? `Já gastaste mais do que tinhas (${eur(i.c / 100)})` : `${eur(i.c / 100)} para ${p.dias} dia${p.dias > 1 ? 's' : ''}`}</div></div><b class="${i.c < 0 ? 'neg' : 'pos'}">${i.c < 0 ? eur(0) : eur(i.dia)}<small>/dia</small></b></div>`).join('')}</div>`;
 }
 function home() {
-  const ym = curMonth(), prev = addMonthKey(ym, -1);
-  const inc = sumEntries('income', ym), exp = sumEntries('expense', ym), day0 = +today().slice(8, 10), pInc = sumEntries('income', prev, null, day0), pExp = sumEntries('expense', prev, null, day0);
-  const rate = inc > 0 ? ((inc - exp) / inc) * 100 : null;
-  const delta = (cur, p, goodUp) => {
-    if (!p) return '<small class="sub">sem dados do mês anterior</small>';
-    const d = cur - p;
-    if (Math.abs(d) < 0.005) return '<small class="sub">= igual ao mesmo período do mês anterior</small>';
-    const good = goodUp ? d >= 0 : d <= 0;
-    return `<small class="${good ? 'pos' : 'neg'}">${d >= 0 ? '▲' : '▼'} ${eur(Math.abs(d))} vs. mesmo período do mês anterior</small>`;
-  };
-  // efeito de um movimento no disponível: transferências para/da Poupança ou Investimento também contam
-  const spendFx = x => x.kind === 'transfer' ? (isSpend(x.destId) ? x.amount : 0) - (isSpend(x.accountId) ? x.amount : 0) : isSpend(x.accountId) ? (x.kind === 'income' ? x.amount : -x.amount) : 0;
-  const up = upcoming(monthEnd()).filter(u => spendFx(u.rec));
-  const sched = db.entries.filter(e => e.date > today() && e.date <= monthEnd() && spendFx(e));
-  const fc = spendable() + up.reduce((s, u) => s + spendFx(u.rec), 0) + sched.reduce((s, e) => s + spendFx(e), 0);
-  const budgetLeft = db.budgets.reduce((s, b) => s + Math.max(b.limit - sumEntries('expense', ym, b.category), 0), 0);
   const al = alerts().slice(0, 5);
   const last = byDate(db.entries).slice(0, 5);
-  // no modo privado também se esconde a taxa de poupança (diz quanto se gasta do que se recebe)
-  const taxa = rate === null ? '-' : masked() ? '••••' : pct(rate);
-
   return `<div class="hero"><small>DISPONÍVEL PARA GASTAR</small><b>${eur(spendable())}</b><div>Poupança: <strong>${eur(savingsTotal())}</strong> · Património líquido: <strong>${eur(netWorth())}</strong></div></div>
   ${al.map(([t, m]) => `<div class="alert ${t}">${m}</div>`).join('')}
   ${db.accounts.length ? `<div class="card qa"><div class="qarow"><input id="qa" aria-label="Registo rápido" placeholder="Registo rápido: 12,50 café" enterkeyhint="done" autocomplete="off"><button class="btn main" data-act="qa">Registar</button></div><div class="sub" style="margin-top:6px">Ex.: «gastei 30 no supermercado», «recebi 1500 salário». Confirmas antes de guardar.</div></div>` : ''}
   ${porDiaCard()}
-  <div class="card mes"><div class="mgrid">
-    <div><small class="lbl"><span class="pos" aria-hidden="true">↙</span> Receitas de ${monthName(ym)}</small><b>${eur(inc)}</b>${delta(inc, pInc, true)}</div>
-    <div><small class="lbl"><span style="color:var(--orange)" aria-hidden="true">↗</span> Despesas de ${monthName(ym)}</small><b>${eur(exp)}</b>${delta(exp, pExp, false)}</div>
-  </div><div class="mdiv"><div class="between"><b>Taxa de poupança</b><b class="${rate !== null && rate < 0 ? 'neg' : 'pos'}">${taxa}</b></div>${rate === null || masked() ? '' : bar(rate / 100, rate < 0 ? 'over' : '')}
-    <div class="sub">${rate === null ? 'Regista uma receita este mês para calcular.' : `Este mês poupaste ${eur(inc - exp)} de ${eur(inc)} recebidos.`}</div></div></div>
-  <div class="card"><div class="between"><b>Previsão do saldo no fim do mês</b><b>${eur(fc)}</b></div>
-    <div class="sub">Saldo atual + recorrentes e movimentos agendados até ${fmtDate(monthEnd())}${up.length + sched.length ? ` (${up.length + sched.length} movimento${up.length + sched.length > 1 ? 's' : ''})` : ''}.</div>
-    ${db.budgets.length ? `<div class="sub" style="margin-top:6px">Ainda tens <strong>${eur(budgetLeft)}</strong> por gastar nos orçamentos deste mês.</div>` : ''}</div>
-  ${db.accounts.length ? '<button class="item linkcard" data-act="open-analysis"><div class="ico">📈</div><div class="grow"><div>Ver análise completa</div><div class="sub">Saldo dia a dia, receitas, despesas e categorias</div></div><span aria-hidden="true">›</span></button>' : ''}
   ${db.goals.length ? `<h2>Objetivos</h2><div class="card">${db.goals.slice(0, 3).map(g => { const i = goalInfo(g); return `<div class="catrow"><span>${esc(g.name)}</span><span class="sub">${Math.floor(i.p * 100)}%</span></div>${bar(i.p)}`; }).join('')}</div>` : ''}
   <h2>As minhas contas</h2>${db.accounts.length ? `<div class="list">${db.accounts.map(a => `<div class="item"><div class="ico">${KINDS[a.kind][1]}</div><div class="grow"><div>${esc(a.name)}</div><div class="sub">${KINDS[a.kind][0]}</div></div><div class="amt">${eur(balance(a))}</div></div>`).join('')}</div>` : emptyBox('🏦', 'Começa por adicionar uma conta no separador Contas, com o saldo do banco ou dinheiro.')}
   <h2>Últimos movimentos</h2>${last.length ? `<div class="list">${last.map(entryRow).join('')}</div>` : '<p class="note">Ainda não há movimentos.</p>'}`;
+}
+
+// ---- Notas (v28): bloco de notas, botão 📝 no topo ----
+const notaData = n => fmtDate(n.updated);
+function notasLista(q = '') {
+  const k = norm(q.trim()), l = db.notes.filter(n => !k || norm(n.title + ' ' + n.text).includes(k)).sort((a, b) => b.updated.localeCompare(a.updated));
+  if (!db.notes.length) return emptyBox('📝', 'Ainda não tens notas. Toca em «+ Nova nota».');
+  if (!l.length) return emptyBox('🔍', 'Nenhuma nota com essa pesquisa.');
+  return `<div class="list">${l.map(n => { const prev = n.text.split('\n').find(x => x.trim()) || ''; return `<button class="item" data-edit-note="${n.id}"><div class="ico">📝</div><div class="grow"><div>${esc(n.title || prev.slice(0, 60) || 'Sem título')}</div><div class="sub">${notaData(n)}${prev && n.title ? ` · ${masked() ? '••••' : esc(prev.slice(0, 80))}` : ''}</div></div></button>`; }).join('')}</div>`;
+}
+function notesSheet() {
+  form = { type: 'notes' };
+  openSheet(`<h2>Notas</h2><input id="nq" type="search" aria-label="Pesquisar notas" placeholder="🔍 Pesquisar nas notas" autocomplete="off">
+  <button class="btn main" data-act="new-note" style="width:100%;margin:10px 0">+ Nova nota</button><div id="nlist">${notasLista()}</div>
+  <div class="actionbar"><div class="btns"><button class="btn" data-act="cancel">Fechar</button></div></div>`);
+}
+function noteForm(id) {
+  const n = id ? db.notes.find(x => x.id === id) : null; form = { type: 'note', id };
+  const esconde = n && n.text && masked();
+  openSheet(`<h2>${n ? 'Nota' : 'Nova nota'}</h2><label>Título</label><input name="title" placeholder="ex.: Ideias para o Natal" value="${n ? esc(n.title) : ''}">
+  <label>Texto</label>${esconde ? '<button class="btn" data-act="note-show" style="width:100%">👁️ Mostrar o texto (modo privado)</button>' : ''}<textarea name="text" rows="10" ${esconde ? 'hidden' : ''}>${n ? esc(n.text) : ''}</textarea>
+  ${n ? `<p class="note">Última alteração: ${notaData(n)}</p>` : ''}${buttons(id)}`);
+  if (!n) $('sheet').querySelector('[name=title]').focus();
+}
+// grava a nota aberta; «silencioso» = ao sair da app, sem mensagens
+function guardarNota(silencioso) {
+  const title = val('title').trim(), text = val('text').replace(/\s+$/, ''), id = form.id;
+  if (!title && !text.trim()) { if (!silencioso) showErr('Escreve um título ou algum texto.'); return false; }
+  const n = { id: id || uid(), title, text, updated: today() };
+  if (id) { const i = db.notes.findIndex(x => x.id === id); if (i >= 0) db.notes[i] = n; else db.notes.push(n); } else { db.notes.push(n); form.id = n.id; }
+  save(); return true;
 }
 
 // --- Movimentos ---
@@ -656,6 +661,7 @@ function avisoNegativo(e, old) {
 const msgValor = (raw, nome) => (parseMoney(raw) === null ? `O ${nome} não é válido. Usa só números, por exemplo 12,50.` : `Indica um ${nome} maior que zero.`);
 function saveForm() {
   const { type, id } = form;
+  if (type === 'note') { if (guardarNota(false)) notesSheet(); return; }
   if (type === 'group') {
     const name = val('name').trim(), ids = [...document.querySelectorAll('#sheet input[name=gacc]:checked')].map(i => i.value);
     if (!name) return showErr('Dá um nome à soma (ex.: CGD tudo).');
@@ -713,6 +719,7 @@ function msgApagar(type, id) {
   const eurTxt = n => fmtEur.format(n).replace(/−/g, '-');
   if (type === 'entry') { const e = db.entries.find(x => x.id === id); return e ? `Apagar o movimento «${e.note || (e.kind === 'expense' ? CATS[e.category]?.[0] : ENTRY[e.kind])}» de ${eurTxt(e.amount)} (${fmtDate(e.date)})? O saldo da conta volta ao que era sem ele. Não dá para desfazer.` : 'Apagar este movimento? Não dá para desfazer.'; }
   if (type === 'goal') return `Apagar o objetivo «${db.goals.find(x => x.id === id)?.name || ''}»? Os movimentos associados mantêm-se, mas deixam de contar para ele. Não dá para desfazer.`;
+  if (type === 'note') return `Apagar a nota «${db.notes.find(x => x.id === id)?.title || 'sem título'}»? Não dá para desfazer.`;
   if (type === 'group') return `Apagar a soma «${db.groups.find(x => x.id === id)?.name || ''}»? As contas e os movimentos não mudam.`;
   if (type === 'budget') return `Apagar o orçamento de ${CATS[db.budgets.find(x => x.id === id)?.category]?.[0] || 'esta categoria'}? Não dá para desfazer.`;
   if (type === 'rec') return `Apagar a regra recorrente «${db.recurring.find(x => x.id === id)?.name || ''}»? Os movimentos que já criou mantêm-se. Não dá para desfazer.`;
@@ -727,10 +734,11 @@ function deleteForm() {
     db.groups = db.groups.map(g => ({ ...g, accounts: g.accounts.filter(x => x !== id) })).filter(g => g.accounts.some(acc)); // a conta apagada sai das somas; uma soma sem contas que existam desaparece
   } else {
     if (!confirm(msgApagar(type, id))) return;
-    const key = { entry: 'entries', budget: 'budgets', goal: 'goals', rec: 'recurring', inv: 'invest', group: 'groups' }[type];
+    const key = { entry: 'entries', budget: 'budgets', goal: 'goals', rec: 'recurring', inv: 'invest', group: 'groups', note: 'notes' }[type];
     db[key] = db[key].filter(x => x.id !== id);
     if (type === 'goal') { db.entries.forEach(e => { if (e.goalId === id) e.goalId = null; }); db.recurring.forEach(r => { if (r.goalId === id) r.goalId = null; }); }
   }
+  if (type === 'note') { save(); return notesSheet(); }
   save(); closeSheet(); render();
 }
 
@@ -797,6 +805,10 @@ document.addEventListener('click', ev => {
   if (d.tab) go(d.tab);
   else if (t.id === 'add') add();
   else if (t.id === 'defs') settingsForm();
+  else if (t.id === 'notes') notesSheet();
+  else if (d.editNote) noteForm(d.editNote);
+  else if (d.act === 'new-note') noteForm();
+  else if (d.act === 'note-show') { const a = $('sheet').querySelector('[name=text]'); a.hidden = false; t.remove(); a.focus(); }
   else if (d.view) { ui.view = d.view; render(true); }
   else if (d.act === 'open-analysis') { ui.view = 'analysis'; go('entries'); }
   else if (d.seg) { ui.seg = d.seg; render(true); }
@@ -812,7 +824,7 @@ document.addEventListener('click', ev => {
   else if (d.act === 'new-group') groupForm();
   else if (d.kind) { form.kind = d.kind; syncKind(); }
   else if (d.act === 'new') add();
-  else if (d.act === 'cancel') closeSheet();
+  else if (d.act === 'cancel') { if (form && form.type === 'note') notesSheet(); else closeSheet(); }
   else if (d.act === 'save') saveForm();
   else if (d.act === 'delete') deleteForm();
   else if (d.act === 'history') { ui.f = { month: '', cat: '', acc: form.id, q: '' }; closeSheet(); go('entries'); }
@@ -839,7 +851,7 @@ document.addEventListener('change', ev => {
   else if (t.name === 'gacc') groupTotalLive();
 });
 document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.id === 'qa') { ev.preventDefault(); quickAdd(); } });
-document.addEventListener('input', ev => { if (ev.target.id === 'q') { ui.f.q = ev.target.value; $('elist').innerHTML = entriesList(); } });
+document.addEventListener('input', ev => { if (ev.target.id === 'nq') { $('nlist').innerHTML = notasLista(ev.target.value); return; } if (ev.target.id === 'q') { ui.f.q = ev.target.value; $('elist').innerHTML = entriesList(); } });
 // Cortina de privacidade: tapa o ecrã quando a app perde o foco, para o seletor de apps não mostrar saldos.
 const cover = on => { $('cover').classList.toggle('on', on); if (on && reveal) setReveal(false); };
 window.addEventListener('blur', () => cover(true));
@@ -868,7 +880,7 @@ let hiddenAt = 0;
 window.addEventListener('storage', e => { if (e.key === KEY) syncFromStorage(); });
 window.addEventListener('focus', syncFromStorage);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { hiddenAt = Date.now(); cover(true); if (privacyOn() && !$('sheet-bg').hidden) closeSheet(); return; }
+  if (document.hidden) { hiddenAt = Date.now(); cover(true); if (privacyOn() && !$('sheet-bg').hidden) { if (form && form.type === 'note') guardarNota(true); closeSheet(); } return; }
   cover(false); syncFromStorage();
   if (getPin() && $('lock').hidden && Date.now() - hiddenAt > 30000) { closeSheet(); showLock('unlock'); }
   applyRecurring(); if ($('sheet-bg').hidden) render(true);
