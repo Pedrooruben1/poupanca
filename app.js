@@ -17,12 +17,12 @@ const INV = { etf: 'ETF', acao: 'Ação', cripto: 'Criptomoeda', deposito: 'Dep�
 
 // ---------- Dados ----------
 let db;
-function empty() { return { accounts: [], entries: [], budgets: [], goals: [], recurring: [], invest: [] }; }
+function empty() { return { accounts: [], entries: [], budgets: [], goals: [], recurring: [], invest: [], groups: [] }; }
 // Se os dados guardados estiverem danificados, a app não os substitui em silêncio:
 // guarda uma cópia à parte, avisa, e permite exportá-la para tentar recuperar.
 let corruptRaw = null;
 let lastRaw = null; // último conteúdo lido ou gravado por esta janela
-const BACKUP_KEYS = ['accounts', 'entries', 'budgets', 'goals', 'recurring', 'invest'];
+const BACKUP_KEYS = ['accounts', 'entries', 'budgets', 'goals', 'recurring', 'invest', 'groups'];
 const UNDOKEY = 'poupanca-before-import';
 function quarantine(raw) {
   corruptRaw = raw;
@@ -87,6 +87,8 @@ function normalize(d) {
     goals: objs(d.goals).map(g => ({ id: id(g.id), name: str(g.name, 'Objetivo'), target: Math.abs(num0(g.target)), saved: Math.abs(num0(g.saved)), deadline: dateOk(g.deadline), created: dateOk(g.created) || t, base: Math.abs(num0(g.base ?? g.saved)) })),
     recurring: objs(d.recurring).map(r => { const next = dateOk(r.next) || t; return { id: id(r.id), name: str(r.name, 'Recorrente'), kind: pick(r.kind, ENTRY, 'expense'), amount: Math.abs(num0(r.amount)), accountId: sid(r.accountId), destId: sid(r.destId), category: cat(r.category), goalId: sid(r.goalId), freq: pick(r.freq, FREQ, 'monthly'), next, day: Math.min(Math.max(Math.round(num0(r.day)) || +next.slice(8, 10), 1), 31), active: r.active !== false }; }),
     invest: objs(d.invest).map(i => ({ id: id(i.id), name: str(i.name, 'Investimento'), type: pick(i.type, INV, 'outro'), invested: Math.abs(num0(i.invested)), current: Math.abs(num0(i.current)) })),
+    // grupos de contas (v26): só guardam o nome e as contas que somam; cópias antigas não os têm e ficam com a lista vazia
+    groups: objs(d.groups).map(g => ({ id: id(g.id), name: str(g.name, 'Grupo'), accounts: [...new Set((Array.isArray(g.accounts) ? g.accounts : []).map(sid).filter(Boolean))] })),
   };
 }
 
@@ -97,7 +99,7 @@ const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const cents = x => Math.round(x * 100);
 // As mesmas regras que a app aplica ao abrir os dados (normalize): só datas reais entre 1900 e 2200.
 const dataValida = s => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); if (!m) return false; const y = +m[1], mo = +m[2], d = +m[3]; return y >= 1900 && y <= 2200 && mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(Date.UTC(y, mo, 0)).getUTCDate(); };
-const VERSION = 'v25';
+const VERSION = 'v26';
 const fmtEur = new Intl.NumberFormat('pt-PT', { style: 'currency', currency: 'EUR' });
 // Modo privado: valores escondidos; só aparecem enquanto manténs o dedo premido no olho.
 // Assim, ao sair da app (e o iOS tirar a imagem do seletor de apps) nunca há valores à vista.
@@ -400,7 +402,9 @@ function accounts() {
   const list = db.accounts.length
     ? `<div class="list">${db.accounts.map(a => `<button class="item" data-edit-account="${a.id}"><div class="ico">${KINDS[a.kind][1]}</div><div class="grow"><div>${esc(a.name)}</div><div class="sub">${KINDS[a.kind][0]}</div></div><div class="amt">${eur(balance(a))}</div></button>`).join('')}</div>`
     : emptyBox('💳', 'Toca em + para adicionar a primeira conta.');
-  return `${seg}${list}<p class="note">Toca numa conta para a editar ou ver os movimentos. Para acertar o saldo, edita o «saldo inicial» da conta. A cópia de segurança, o modo privado e o PIN estão nas <b>Definições</b> (⚙️, em cima).</p>
+  const grupos = db.groups.length ? `<h2>Somas de contas</h2><div class="list">${db.groups.map(g => { const m = groupAccs(g); return `<button class="item" data-edit-group="${g.id}"><div class="ico">➕</div><div class="grow"><div>${esc(g.name)}</div><div class="sub">${m.map(a => esc(a.name)).join(' + ') || 'sem contas'}</div></div><div class="amt">${eur(groupTotal(g))}</div></button>`; }).join('')}</div>` : '';
+  const botao = db.accounts.length >= 2 ? '<button class="btn" data-act="new-group" style="width:100%;margin-bottom:8px">➕ Somar contas</button>' : '';
+  return `${seg}${list}${grupos}${botao}<p class="note">Toca numa conta para a editar ou ver os movimentos. Para acertar o saldo, edita o «saldo inicial» da conta. A cópia de segurança, o modo privado e o PIN estão nas <b>Definições</b> (⚙️, em cima).</p>
   <p class="note" style="text-align:center">Poupança ${VERSION}</p>`;
 }
 // Definições (⚙️): cópia de segurança, segurança e ajuda, fora do separador Contas.
@@ -598,6 +602,19 @@ function recForm(id) {
   <div class="sub" style="margin:8px 4px">O movimento é criado automaticamente em cada data (datas passadas são criadas já).</div>${buttons(id)}`);
   form.kind = r?.kind || 'expense'; syncKind();
 }
+// ---- Somas de contas (grupos) ----
+const groupAccs = g => g.accounts.map(acc).filter(Boolean);
+const groupTotal = g => groupAccs(g).reduce((s, a) => s + cents(balance(a)), 0) / 100;
+function groupForm(id) {
+  const g = id ? db.groups.find(x => x.id === id) : null; form = { type: 'group', id };
+  openSheet(`<h2>${g ? 'Editar soma de contas' : 'Somar contas'}</h2><label>Nome</label><input name="name" placeholder="ex.: CGD (tudo)" value="${g ? esc(g.name) : ''}">
+  <p class="note" style="margin:12px 4px 4px">Escolhe as contas a somar. Os saldos e os movimentos não mudam.</p>
+  <div class="card an-pick">${db.accounts.map(a => `<label class="chk"><input type="checkbox" name="gacc" value="${a.id}" ${g && g.accounts.includes(a.id) ? 'checked' : ''}><span class="nm">${KINDS[a.kind][1]} ${esc(a.name)}</span><small class="sub">${eur(balance(a))}</small></label>`).join('')}</div>
+  <div class="between" style="margin:12px 4px 0"><b>Total</b><b id="gtotal"></b></div>${buttons(id)}`);
+  groupTotalLive();
+}
+function groupTotalLive() { const el = $('gtotal'); if (!el) return; const ids = [...document.querySelectorAll('#sheet input[name=gacc]:checked')].map(i => i.value); el.textContent = eur(groupTotal({ accounts: ids })); }
+
 function invForm(id) {
   const i = id ? db.invest.find(x => x.id === id) : null; form = { type: 'inv', id };
   openSheet(`<h2>${i ? 'Editar' : 'Novo investimento / dívida'}</h2><label>Nome</label><input name="name" placeholder="ex.: ETF Mundo" value="${i ? esc(i.name) : ''}">
@@ -622,7 +639,13 @@ function avisoNegativo(e, old) {
 const msgValor = (raw, nome) => (parseMoney(raw) === null ? `O ${nome} não é válido. Usa só números, por exemplo 12,50.` : `Indica um ${nome} maior que zero.`);
 function saveForm() {
   const { type, id } = form;
-  if (type === 'account') {
+  if (type === 'group') {
+    const name = val('name').trim(), ids = [...document.querySelectorAll('#sheet input[name=gacc]:checked')].map(i => i.value);
+    if (!name) return showErr('Dá um nome à soma (ex.: CGD tudo).');
+    if (ids.length < 2) return showErr('Escolhe pelo menos 2 contas para somar.');
+    const g = { id: id || uid(), name, accounts: ids };
+    if (id) db.groups[db.groups.findIndex(x => x.id === id)] = g; else db.groups.push(g);
+  } else if (type === 'account') {
     const name = val('name').trim(), amount = parseMoney(val('amount'), true);
     if (!name || amount === null) return showErr('Indica o nome e um saldo válido (ex.: 120,50). Para uma conta a descoberto ou cartão, usa um valor negativo (ex.: -80).');
     if (id) Object.assign(acc(id), { name, kind: val('kind'), opening: amount }); else db.accounts.push({ id: uid(), name, kind: val('kind'), opening: amount });
@@ -672,6 +695,7 @@ function msgApagar(type, id) {
   const eurTxt = n => fmtEur.format(n).replace(/−/g, '-');
   if (type === 'entry') { const e = db.entries.find(x => x.id === id); return e ? `Apagar o movimento «${e.note || (e.kind === 'expense' ? CATS[e.category]?.[0] : ENTRY[e.kind])}» de ${eurTxt(e.amount)} (${fmtDate(e.date)})? O saldo da conta volta ao que era sem ele. Não dá para desfazer.` : 'Apagar este movimento? Não dá para desfazer.'; }
   if (type === 'goal') return `Apagar o objetivo «${db.goals.find(x => x.id === id)?.name || ''}»? Os movimentos associados mantêm-se, mas deixam de contar para ele. Não dá para desfazer.`;
+  if (type === 'group') return `Apagar a soma «${db.groups.find(x => x.id === id)?.name || ''}»? As contas e os movimentos não mudam.`;
   if (type === 'budget') return `Apagar o orçamento de ${CATS[db.budgets.find(x => x.id === id)?.category]?.[0] || 'esta categoria'}? Não dá para desfazer.`;
   if (type === 'rec') return `Apagar a regra recorrente «${db.recurring.find(x => x.id === id)?.name || ''}»? Os movimentos que já criou mantêm-se. Não dá para desfazer.`;
   return `Apagar «${db.invest.find(x => x.id === id)?.name || ''}»? Não dá para desfazer.`;
@@ -682,9 +706,10 @@ function deleteForm() {
     if (db.entries.some(e => e.accountId === id || e.destId === id) || db.recurring.some(r => r.accountId === id || r.destId === id)) return toast('Esta conta tem movimentos ou regras recorrentes. Apaga ou altera primeiro esses registos.');
     if (!confirm(`Apagar a conta «${acc(id)?.name || ''}»? Não dá para desfazer.`)) return;
     db.accounts = db.accounts.filter(a => a.id !== id);
+    db.groups = db.groups.map(g => ({ ...g, accounts: g.accounts.filter(x => x !== id) })).filter(g => g.accounts.some(acc)); // a conta apagada sai das somas; uma soma sem contas que existam desaparece
   } else {
     if (!confirm(msgApagar(type, id))) return;
-    const key = { entry: 'entries', budget: 'budgets', goal: 'goals', rec: 'recurring', inv: 'invest' }[type];
+    const key = { entry: 'entries', budget: 'budgets', goal: 'goals', rec: 'recurring', inv: 'invest', group: 'groups' }[type];
     db[key] = db[key].filter(x => x.id !== id);
     if (type === 'goal') { db.entries.forEach(e => { if (e.goalId === id) e.goalId = null; }); db.recurring.forEach(r => { if (r.goalId === id) r.goalId = null; }); }
   }
@@ -765,6 +790,8 @@ document.addEventListener('click', ev => {
   else if (d.editAccount) accountForm(d.editAccount);
   else if (d.editRec) recForm(d.editRec);
   else if (d.editInv) invForm(d.editInv);
+  else if (d.editGroup) groupForm(d.editGroup);
+  else if (d.act === 'new-group') groupForm();
   else if (d.kind) { form.kind = d.kind; syncKind(); }
   else if (d.act === 'new') add();
   else if (d.act === 'cancel') closeSheet();
@@ -791,6 +818,7 @@ document.addEventListener('change', ev => {
   const t = ev.target;
   if (t.id === 'file') { const f = t.files[0]; t.value = ''; if (f) importData(f); } // limpa o campo: permite escolher o mesmo ficheiro outra vez
   else if (t.dataset.f) { ui.f[t.dataset.f] = t.value; render(true); }
+  else if (t.name === 'gacc') groupTotalLive();
 });
 document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.id === 'qa') { ev.preventDefault(); quickAdd(); } });
 document.addEventListener('input', ev => { if (ev.target.id === 'q') { ui.f.q = ev.target.value; $('elist').innerHTML = entriesList(); } });
