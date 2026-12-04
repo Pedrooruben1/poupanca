@@ -245,3 +245,5 @@ textarea{width:100%;font:inherit;font-size:16px;padding:12px;border-radius:12px;
 textarea[hidden]{display:none}
 #nq{margin-top:4px}
 @media(max-width:360px){#notes,#defs,#add,#eye{width:38px;height:38px}.hr{gap:3px}h1{font-size:18px}}
+.pordia .hoje{margin-top:2px}
+.pordia .hoje b{font-size:12px;font-weight:600}

@@ -101,7 +101,7 @@ const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const cents = x => Math.round(x * 100);
 // As mesmas regras que a app aplica ao abrir os dados (normalize): só datas reais entre 1900 e 2200.
 const dataValida = s => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); if (!m) return false; const y = +m[1], mo = +m[2], d = +m[3]; return y >= 1900 && y <= 2200 && mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(Date.UTC(y, mo, 0)).getUTCDate(); };
-const VERSION = 'v28';
+const VERSION = 'v29';
 const fmtEur = new Intl.NumberFormat('pt-PT', { style: 'currency', currency: 'EUR' });
 // Modo privado: valores escondidos; só aparecem enquanto manténs o dedo premido no olho.
 // Assim, ao sair da app (e o iOS tirar a imagem do seletor de apps) nunca há valores à vista.
@@ -281,22 +281,26 @@ function entryRow(e) {
 // ---- Quanto posso gastar por dia (v27): saldo das contas/somas escolhidas ÷ dias que faltam até ao fim do mês, contando com hoje ----
 function porDia() {
   const t = today(), y = +t.slice(0, 4), m = +t.slice(5, 7), fim = new Date(Date.UTC(y, m, 0)).getUTCDate(), dias = fim - +t.slice(8, 10) + 1;
-  const itens = [...db.accounts.filter(a => a.daily).map(a => ({ nome: a.name, ico: KINDS[a.kind][1], c: cents(balance(a)) })),
-    ...db.groups.filter(g => g.daily).map(g => ({ nome: g.name, ico: '➕', c: cents(groupTotal(g)) }))];
+  // despesas de hoje nessas contas (as transferências entre contas não são gastos)
+  const gastoHoje = ids => db.entries.filter(e => e.kind === 'expense' && e.date === t && ids.includes(e.accountId)).reduce((s, e) => s + cents(e.amount), 0);
+  const itens = [...db.accounts.filter(a => a.daily).map(a => ({ nome: a.name, ico: KINDS[a.kind][1], c: cents(balance(a)), g: gastoHoje([a.id]) })),
+    ...db.groups.filter(g => g.daily).map(g => ({ nome: g.name, ico: '➕', c: cents(groupTotal(g)), g: gastoHoje(groupAccs(g).map(a => a.id)) }))];
+  // o valor do dia conta com o saldo do início do dia (saldo atual + o que já se gastou hoje), por isso não muda a meio do dia;
   // arredonda para baixo ao cêntimo: gastando isto todos os dias, nunca se passa do saldo
-  return { dias, ate: `${t.slice(0, 8)}${String(fim).padStart(2, '0')}`, itens: itens.map(i => ({ ...i, dia: i.c > 0 ? Math.floor(i.c / dias) / 100 : 0 })) };
+  return { dias, ate: `${t.slice(0, 8)}${String(fim).padStart(2, '0')}`, itens: itens.map(i => { const base = i.c + i.g, dia = base > 0 ? Math.floor(base / dias) : 0; return { ...i, base, dia, resta: dia - i.g }; }) };
 }
 function porDiaCard() {
   const p = porDia(); if (!p.itens.length) return '';
-  return `<div class="card pordia"><b>Podes gastar por dia</b><div class="sub">${p.dias} dia${p.dias > 1 ? 's' : ''} até ${fmtDate(p.ate)} (contando com hoje)</div>
-  ${p.itens.map(i => `<div class="pdl"><div class="grow"><div>${i.ico} ${esc(i.nome)}</div><div class="sub">${i.c < 0 ? `Já gastaste mais do que tinhas (${eur(i.c / 100)})` : `${eur(i.c / 100)} para ${p.dias} dia${p.dias > 1 ? 's' : ''}`}</div></div><b class="${i.c < 0 ? 'neg' : 'pos'}">${i.c < 0 ? eur(0) : eur(i.dia)}<small>/dia</small></b></div>`).join('')}</div>`;
+  const dd = `${p.dias} dia${p.dias > 1 ? 's' : ''}`;
+  const hoje = i => !i.g ? 'Hoje ainda não gastaste nada' : `Hoje já gastaste ${eur(i.g / 100)} · ${i.resta >= 0 ? `ainda podes <b class="pos">${eur(i.resta / 100)}</b>` : `passaste <b class="neg">${eur(-i.resta / 100)}</b>`}`;
+  return `<div class="card pordia"><b>Podes gastar por dia</b><div class="sub">${dd} até ${fmtDate(p.ate)} (contando com hoje)</div>
+  ${p.itens.map(i => `<div class="pdl"><div class="grow"><div>${i.ico} ${esc(i.nome)}</div><div class="sub">${i.base < 0 ? `Já gastaste mais do que tinhas (${eur(i.c / 100)})` : `${eur(i.base / 100)} para ${dd}`}</div><div class="sub hoje">${hoje(i)}</div></div><b class="${i.base < 0 ? 'neg' : 'pos'}">${eur(i.dia / 100)}<small>/dia</small></b></div>`).join('')}</div>`;
 }
 function home() {
   const al = alerts().slice(0, 5);
   const last = byDate(db.entries).slice(0, 5);
   return `<div class="hero"><small>DISPONÍVEL PARA GASTAR</small><b>${eur(spendable())}</b><div>Poupança: <strong>${eur(savingsTotal())}</strong> · Património líquido: <strong>${eur(netWorth())}</strong></div></div>
   ${al.map(([t, m]) => `<div class="alert ${t}">${m}</div>`).join('')}
-  ${db.accounts.length ? `<div class="card qa"><div class="qarow"><input id="qa" aria-label="Registo rápido" placeholder="Registo rápido: 12,50 café" enterkeyhint="done" autocomplete="off"><button class="btn main" data-act="qa">Registar</button></div><div class="sub" style="margin-top:6px">Ex.: «gastei 30 no supermercado», «recebi 1500 salário». Confirmas antes de guardar.</div></div>` : ''}
   ${porDiaCard()}
   ${db.goals.length ? `<h2>Objetivos</h2><div class="card">${db.goals.slice(0, 3).map(g => { const i = goalInfo(g); return `<div class="catrow"><span>${esc(g.name)}</span><span class="sub">${Math.floor(i.p * 100)}%</span></div>${bar(i.p)}`; }).join('')}</div>` : ''}
   <h2>As minhas contas</h2>${db.accounts.length ? `<div class="list">${db.accounts.map(a => `<div class="item"><div class="ico">${KINDS[a.kind][1]}</div><div class="grow"><div>${esc(a.name)}</div><div class="sub">${KINDS[a.kind][0]}</div></div><div class="amt">${eur(balance(a))}</div></div>`).join('')}</div>` : emptyBox('🏦', 'Começa por adicionar uma conta no separador Contas, com o saldo do banco ou dinheiro.')}
